@@ -292,7 +292,7 @@ sequenceDiagram
     end
 ```
 
-HCCL 接收引擎继承上游引擎的 start/finish。中间每批由 Ascend 的 `receive_weights` 接收广播数据，再交给 `model.load_weights`。MXFP 的布局重排发生在最后的层后处理，`finish_direct_reload` 会先同步设备写入并清除量化层的一次性处理标记。[Ascend HCCL 接收实现](https://github.com/vllm-project/vllm-ascend/blob/8c990b602b257a02f7e0c338619d615f44c12601/vllm_ascend/distributed/weight_transfer/hccl_engine.py) · [上游模式分派](https://github.com/vllm-project/vllm/blob/c410543d9ffff03f5f6c4a8c0ae1d3ad082c4a15/vllm/model_executor/model_loader/reload/lifecycle.py) · [direct 后处理](https://github.com/vllm-project/vllm/blob/c410543d9ffff03f5f6c4a8c0ae1d3ad082c4a15/vllm/model_executor/model_loader/reload/direct.py#L238-L260)
+HCCL 接收引擎继承上游引擎的 start/finish。中间每批由 Ascend 的 `receive_weights` 接收广播数据，再交给 `model.load_weights`。MXFP 的布局重排发生在最后的层后处理，`finish_direct_reload` 会先同步设备写入并清除量化层的一次性处理标记。
 
 ### 3.3 投机解码（MTP / draft）
 
@@ -345,16 +345,16 @@ sequenceDiagram
     Worker->>Engine: reset_weight_update_target()，恢复默认 target
 ```
 
-因此，草稿会话实际调用的是 `begin_direct_reload(draft)` 和 `finish_direct_reload(draft, draft_config, device)`。如果投机服务本轮只换 **target**，则走图中主模型分支；成功结束后，worker 还会调用 `model_runner.on_target_weights_replaced()`，供 runner 刷新依赖 target 的草稿状态。验证草稿分支时，应在恢复生成后观察 `propose()` 的候选 token。[上游 worker 会话路由](https://github.com/vllm-project/vllm/blob/c410543d9ffff03f5f6c4a8c0ae1d3ad082c4a15/vllm/v1/worker/gpu_worker.py) · [Ascend 草稿更新与 proposal 验收](https://github.com/vllm-project/vllm-ascend/pull/20205)
+因此，草稿会话实际调用的是 `begin_direct_reload(draft)` 和 `finish_direct_reload(draft, draft_config, device)`。如果投机服务本轮只换 **target**，则走图中主模型分支；成功结束后，worker 还会调用 `model_runner.on_target_weights_replaced()`，供 runner 刷新依赖 target 的草稿状态。验证草稿分支时，应在恢复生成后观察 `propose()` 的候选 token。
 
 ### 3.4 新模型的验收
 
 | 验收对象 | 测试设计 | 判据 |
 | --- | --- | --- |
-| MXFP 主模型 | 独立冷加载同格式的 A、B，再让同一服务执行 A → B → A。选择会同时改变 weight 和 scale 的 B。 | 每轮多 token 输出和 logprobs 对齐对应冷加载；各 rank 代表性 weight/scale 随版本变化并恢复；图模式下实际 replay、原地址稳定、零重捕。另用 BF16 冷加载衡量量化精度损失。[本项目全层验证报告](./test-results/math500-12runs-20261127-c128/Math500精度验证报告.md) |
-| BF16 草稿 | 从 `(T0,D0)` 依次只换 D1、只换 T1、只换 D2。每轮分别冷加载 `(T0,D1)`、`(T1,D1)`、`(T1,D2)` 作参考。 | 同时比较 target 验证前的 draft proposal、最终 token/logprobs、双方私有权重、共享地址和派生张量；在各自启用图的路径检查真实回放。[Ascend 交替换权测试](https://github.com/vllm-project/vllm-ascend/blob/8c990b602b257a02f7e0c338619d615f44c12601/tests/e2e/common/rlhf/weight_transfer/hccl.py#L315-L356) |
+| MXFP 主模型 | 独立冷加载同格式的 A、B，再让同一服务执行 A → B → A。选择会同时改变 weight 和 scale 的 B。 | 每轮多 token 输出和 logprobs 对齐对应冷加载；各 rank 代表性 weight/scale 随版本变化并恢复；图模式下实际 replay、原地址稳定、零重捕。另用 BF16 冷加载衡量量化精度损失。 |
+| BF16 草稿 | 从 `(T0,D0)` 依次只换 D1、只换 T1、只换 D2。每轮分别冷加载 `(T0,D1)`、`(T1,D1)`、`(T1,D2)` 作参考。 | 同时比较 target 验证前的 draft proposal、最终 token/logprobs、双方私有权重、共享地址和派生张量；在各自启用图的路径检查真实回放。 |
 
-Ascend 已合入 MTP、EAGLE3、DFlash、DSpark 的 HCCL 草稿换权。官方文档列出 PP=1、`weight_nz_mode=0`，NPU IPC 草稿换权标为未验证。核对到的草稿 HCCL 回归默认显式使用 `layerwise`。新模型要声明支持 direct，需显式运行 `VLLM_RELOAD_MODE=direct`，确认该轮实际进入 direct 的 begin/finish，并完成上表对应的冷加载对照。[Ascend 官方支持范围](https://docs.vllm.ai/projects/ascend/en/latest/user_guide/feature_guide/rl.html#speculative-draft-weight-updates) · [草稿测试的 reload 模式](https://github.com/vllm-project/vllm-ascend/blob/8c990b602b257a02f7e0c338619d615f44c12601/tests/e2e/common/rlhf/weight_transfer/hccl.py#L224-L253)
+Ascend 已合入 MTP、EAGLE3、DFlash、DSpark 的 HCCL 草稿换权。官方文档列出 PP=1、`weight_nz_mode=0`，NPU IPC 草稿换权标为未验证。核对到的草稿 HCCL 回归默认显式使用 `layerwise`。新模型要声明支持 direct，需显式运行 `VLLM_RELOAD_MODE=direct`，确认该轮实际进入 direct 的 begin/finish，并完成上表对应的冷加载对照。
 
 ---
 
