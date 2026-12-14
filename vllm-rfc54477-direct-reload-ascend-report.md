@@ -154,26 +154,23 @@ sequenceDiagram
 
 ### 2.4 保址：后处理不能换地址
 
-后处理天然想"算一个新张量、赋给属性"。direct 要求它写回旧地址，于是上游把常见写法收敛成几个工具。判定只有一条：新张量能不能塞进参数自己那块 storage。
+后处理习惯"算一个新张量、赋给属性"，但 direct 要求写回原地址——图捕获的是 storage 和 offset，地址一变，图就读旧值。上游把这类写法收敛成五个工具：
 
-三类会破坏保址的写法：
-
-| 写法 | 典型代码 | 直接后果 |
+| 工具 | 解决什么 | 为什么能保址 |
 | --- | --- | --- |
-| 新建并赋值 | `layer.weight.data = t.transpose(0, 1).contiguous()` | 换了 storage，图读旧地址，不报错 |
-| 删除源参数 | `del layer.w13_weight` | 下一次 start 抛"参数对象被替换" |
-| 改名换对象 | `layer.qkv = layer.qkv_proj; del layer.qkv_proj` | 按 checkpoint 名找不到写入目标 |
+| `replace_parameter(layer, name, t)` | 后处理把参数换成了新张量 | 保住 Parameter 对象：同布局直接原地 `copy_`；不同布局先判断能否写回原 storage，塞不下才换地址；`weight_loader` 不迁移，下一轮仍按 checkpoint 名写入 |
+| `refill_derived(obj, name, t)` | 参数之外的派生量被重建 | 同 shape/dtype/device 就 `copy_` 回原对象；只有不匹配时才 `setattr` 换对象 |
+| `retire_parameter(layer, name)` | 后处理原本要 `del` 掉源参数 | 对象与数据都留着，只打 `retired` 标记让 kernel 参数枚举跳过 |
+| `move_parameter(layer, src, dst)` | 参数被改名 | 同一个对象注册成两个名字，共享同一块 storage |
+| `storage_view(storage, offset, shape, stride, dtype)` | start 需要 checkpoint 布局的视图 | 在已有 storage 上铺视图，不分配、不搬家 |
 
-对应的工具：
+两条边界：**塞不进原 storage 时只能换地址**，所以"每轮都塞不下"必须当错误报出来；`refill_derived` 只比 shape/dtype/device，不看 stride 与物理格式，用它回填的地方要自己确认这两项没变、变了就报错。
 
-| 工具 | 判定 / 动作 |
-| --- | --- |
-| 保址替换 | 同布局直接原地拷贝；不同布局则判断能否塞进原 storage，能塞就塞回，实在不行才换地址 |
-| 原址回填 | 普通属性与 buffer：同 shape/dtype/device 就原地拷贝，否则赋值 |
-| 退休 | 打标记：对象与数据都留着（下一轮仍可写入），但被算子参数枚举跳过 |
-| 改名共享 | 同一个对象注册成两个名字，共享一块 storage |
+Ascend 侧没有另造工具，只用了表里的两个：`replace_parameter` 和 `refill_derived`。分工按对象类型：
 
-"保址"的准确含义不是"从不换地址"，而是**从第一轮开始地址稳定**：冷启动时换一次 storage 完全可以接受，因为图还没捕获；更新期间一旦换了，图就永远读旧地址。
+**参数**（有 loader、按 checkpoint 名写入的那些）用 `replace_parameter`。例如 MLA 吸收出的 `W_UK_T`/`W_UV`、`wo_a` reshape 出的三维权重、Kimi 的 conv 打包参数 `ascend_conv1d_weight`、MoE 转置后的 w13/w2。它们每轮后处理都会算出新张量，但该工具保住参数对象与 loader，装得下就写回原 storage，所以图读到的仍是同一块内存。
+
+**非参数的派生量**（不是参数、没有 loader）保持成普通属性，首次赋值、之后 `copy_` 回原张量。上游 `refill_derived` 就是这段逻辑，`models/qwen4_exp/hc_fused.py` 已在用；`attention/indexer_kpool.py` 的 `_head_weight_f32` 与 `models/glm5next/kda.py` 的 `_merged_conv_weight` 还是手写，因为旧 vLLM 版本没有它，留了 TODO 等版本齐了再切。
 
 ---
 
@@ -195,7 +192,7 @@ sequenceDiagram
 | --- | --- | --- | --- |
 | MLA 吸收 | DeepSeek V4/V4.1、GLM-5.3、Kimi-K3 | 把 `kv_b_proj` 拆成 `W_UK_T`/`W_UV` 两个新参数，并释放源参数 | 需要 |
 | 融合预处理 | DeepSeek（PROLOG_V3 的 BF16 分支） | 三个供融合算子读的投影张量，加上 dequant scale、quant bias、gamma/beta 等普通属性 | 需要 |
-| indexer / KPool 派生常量 | GLM-5.3、DeepSeek V4/V4.1、Kimi-K3.1 | 从权重里切出五个非持久 buffer；切片与 `float()`/`contiguous()` 可能与 checkpoint 参数共享存储 | 需要 |
+| indexer / KPool 派生常量 | GLM-5.3、DeepSeek V4/V4.1、Kimi-K3.1 | 从权重里切出派生张量（KPool 目前只保留 `_head_weight_f32` 一个）；切片与 `float()`/`contiguous()` 可能与 checkpoint 参数共享存储 | 需要 |
 | 参数化算子布局 | DeepSeek（`wo_a`）、Kimi-K3（conv 打包） | 把二维权重 reshape 成三维、或从 conv 权重打包出算子要的布局 | 需要 |
 | 线性注意力填充 | Kimi-K3（padding 由 TP/head 对齐决定）、GLM-5.3（恒为 0） | 运行布局比 checkpoint 布局大，填充区不是 checkpoint 数据 | 视配置（padding 非零时） |
 | 普通 MoE 专家 | 全部 MoE 模型 | 转置改写走保址替换，不产生额外状态 | 不需要 |
@@ -204,14 +201,14 @@ sequenceDiagram
 
 #### 3.1.3 已适配的结构与可继承范围
 
-从主线代码与实机验证看，这五类都已经落地：MLA 吸收、PROLOG_V3 的 BF16 分支、KPool 派生常量、`wo_a` 与 Kimi 的 conv 打包都走保址替换；"线性注意力填充"取决于配置——GLM-5.3 的 padding 恒为 0，Kimi 的 padding 由 TP 与 head 的对齐关系决定（`-local_output_size % 16`，FP8_PB_WO 时按 128 对齐），已验证的配置下没有构成额外工作。这两条路径在 Kimi K3.1 与 GLM-5.3-Flash 上实机验证通过。
+核对基线：vLLM `8d44186`、vllm-ascend `1b68bf2`（均 2026-12-14）。从主线代码与实机验证看，已落地的是四类：MLA 吸收、KPool 派生张量、`wo_a` 与 conv 打包，都走保址写法。"融合预处理"是例外：它只在 KV consumer（PD 解码）的未量化路径触发，主干里这条路径仍是每轮新建并重绑投影属性，没有做保址；RL 的常规服务不进入这条路径，所以不影响本轮结论。"线性注意力填充"取决于配置——GLM-5.3 的 padding 恒为 0，Kimi 的 padding 由 TP 与 head 的对齐关系决定（`-local_output_size % 16`，FP8_PB_WO 时按 128 对齐），已验证的配置下没有构成额外工作。这两条路径在 Kimi K3.1 与 GLM-5.3-Flash 上实机验证通过。
 
 | 结构 | 当前状态 | 落地方式 |
 | --- | --- | --- |
-| MLA 吸收 | 已适配（DeepSeek、GLM、Kimi 在用） | 派生参数用保址替换；RL 使能时不再释放作为唯一来源的源参数 |
-| 融合预处理（PROLOG_V3 的 BF16 分支） | 已适配 | 融合投影首次分配、之后原址回填；KV 消费侧保留源投影 |
-| indexer / KPool 派生常量 | 已适配（KPool） | 五个 buffer 各自拥有独立 storage，每轮原址回填 |
-| 参数化算子布局 | 已适配（`wo_a`、Kimi 的 conv 打包） | reshape / 打包走保址替换 |
+| MLA 吸收 | 已适配（DeepSeek、GLM、Kimi 在用） | `replace_parameter` 保住派生参数的对象与地址；RL 使能时不再 `dispose_layer` 源参数 |
+| 融合预处理（PROLOG_V3 的 BF16 分支） | 仅 PD（KV consumer）的未量化路径触发；主干未保址 | 本轮不进入该路径，暂不处理 |
+| indexer / KPool 派生常量 | 已适配（KPool 只保留 `_head_weight_f32`） | 首次赋值、之后 `copy_` 原地刷新（TODO：换上游 `refill_derived`） |
+| 参数化算子布局 | 已适配（`wo_a`、Kimi 与 GLM 的 conv 打包） | reshape / 打包走 `replace_parameter` |
 | 线性注意力填充 | GLM 恒为 0；Kimi 由配置决定，已验证配置不触发 | 填充区不由 checkpoint 提供，padding 非零时需要清零与全量重发的记账 |
 | 普通 MoE 专家 | 继承上游，不需要适配 | 转置改写已经是保址写法 |
 
