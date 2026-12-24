@@ -10,17 +10,28 @@
 
 ### 稳定性与问题修复
 
-- **逐层权重更新（Layerwise）** 修复了部分模型在逐层更新时权重分片加载错误、Attention Sink 参数更新未生效、派生权重未刷新及图回放仍读取旧权重的问题。 [问题跟踪 #22140](https://github.com/vllm-project/vllm-ascend/issues/22140) [#24904](https://github.com/vllm-project/vllm-ascend/pull/24904) [#26380](https://github.com/vllm-project/vllm-ascend/pull/26380) [#16700](https://github.com/vllm-project/vllm-ascend/pull/16700) [#16717](https://github.com/vllm-project/vllm-ascend/pull/16717) [#19828](https://github.com/vllm-project/vllm-ascend/pull/19828) [#15666](https://github.com/vllm-project/vllm-ascend/pull/15666) [#16958](https://github.com/vllm-project/vllm-ascend/pull/16958) [#18491](https://github.com/vllm-project/vllm-ascend/pull/18491) [#19328](https://github.com/vllm-project/vllm-ascend/pull/19328)
-  - **HCCL** 修复了打包传输时混合数据类型张量的内存对齐问题，并确保各分块接收完成后再解包和加载。 [#18944](https://github.com/vllm-project/vllm-ascend/pull/18944) [#20676](https://github.com/vllm-project/vllm-ascend/pull/20676) [#19164](https://github.com/vllm-project/vllm-ascend/pull/19164) [#22447](https://github.com/vllm-project/vllm-ascend/pull/22447)
-  - **NPU IPC** 修复了更新结束后部分权重未生效、分块传输时重复加载权重，以及多轮更新后共享缓冲区泄漏的问题。 [#16959](https://github.com/vllm-project/vllm-ascend/pull/16959) [#18848](https://github.com/vllm-project/vllm-ascend/pull/18848) [#20740](https://github.com/vllm-project/vllm-ascend/pull/20740)
-- **睡眠模式（Sleep Level 2）** 修复了唤醒后因部分 RoPE 缓存和 SFA 索引张量未恢复而导致的推理结果异常。 [RFC #16558](https://github.com/vllm-project/vllm-ascend/issues/16558) [#16725](https://github.com/vllm-project/vllm-ascend/pull/16725)
+- **逐层权重更新（Layerwise）** 修复了多款模型在权重重载后仍使用旧参数的问题。 [问题跟踪 #22140](https://github.com/vllm-project/vllm-ascend/issues/22140)
+  - **HCCL** 复用上游传输流程 [#18944](https://github.com/vllm-project/vllm-ascend/pull/18944)，统一 Worker 初始化逻辑 [#22447](https://github.com/vllm-project/vllm-ascend/pull/22447)。修复了混合数据类型张量解包时的内存对齐问题 [#19164](https://github.com/vllm-project/vllm-ascend/pull/19164)，并规范了分块接收和加载的执行顺序 [#20676](https://github.com/vllm-project/vllm-ascend/pull/20676)。
+  - **NPU IPC** 修复了分块传输时重复加载权重的问题 [#16959](https://github.com/vllm-project/vllm-ascend/pull/16959)，按实际分配的 NPU 选择 IPC 句柄 [#18848](https://github.com/vllm-project/vllm-ascend/pull/18848)，并解决了多轮更新后的共享缓冲区泄漏 [#20740](https://github.com/vllm-project/vllm-ascend/pull/20740)。
+  - **权重加载** 修复了填充行被误识别为权重分片 [#24904](https://github.com/vllm-project/vllm-ascend/pull/24904)、SFA 原始权重被提前释放 [#16700](https://github.com/vllm-project/vllm-ascend/pull/16700) 和 Attention Sink 参数更新未生效 [#16958](https://github.com/vllm-project/vllm-ascend/pull/16958) 的问题。
+  - **图回放** 修复了重载后仍使用旧的 FP32 权重 [#15666](https://github.com/vllm-project/vllm-ascend/pull/15666)、MLA/SFA 派生权重 [#16717](https://github.com/vllm-project/vllm-ascend/pull/16717)、KDA 卷积和 KPool 投影缓存 [#19828](https://github.com/vllm-project/vllm-ascend/pull/19828)，以及门控残差层参数 [#26380](https://github.com/vllm-project/vllm-ascend/pull/26380) 的问题。
+  - **多模态推理** 修复了权重更新后仍使用旧图像标记参数的问题。 [#19328](https://github.com/vllm-project/vllm-ascend/pull/19328)
+- **睡眠模式（Sleep Level 2）** 修复了唤醒后部分 RoPE 缓存和 SFA 索引张量未恢复 [#16725](https://github.com/vllm-project/vllm-ascend/pull/16725)，以及 Engram 的 UVA 地址表丢失 [#18491](https://github.com/vllm-project/vllm-ascend/pull/18491) 的问题。 [RFC #16558](https://github.com/vllm-project/vllm-ascend/issues/16558)
 - **采样掩码（Sampling Mask）** 修复了投机解码回放时的掩码错位问题。单轮输出多个 token 时，每个 token 现在使用对应 logits 行的采样掩码。 [#19866](https://github.com/vllm-project/vllm-ascend/pull/19866)
-- **批次不变性（Batch Invariance）** 修正了 NPU 确定性级别设置和 FIA 工作区大小计算，解决了图捕获失败的问题。修复了 Qwen3.5-35B-A3B 因 GDN 后端未声明支持批次不变性而无法启动的问题。 [RFC #5487](https://github.com/vllm-project/vllm-ascend/issues/5487) [#21527](https://github.com/vllm-project/vllm-ascend/pull/21527) [#21176](https://github.com/vllm-project/vllm-ascend/pull/21176) [#19442](https://github.com/vllm-project/vllm-ascend/pull/19442)
-- **对数概率（logprobs）** 所选 token 的并列排名规则与上游 vLLM 保持一致。修复了 Model Runner V2 未按 `logprob_token_ids` 返回指定 token 分数，以及大词表下填充候选 token 时可能越界访问内存的问题。 [#20109](https://github.com/vllm-project/vllm-ascend/pull/20109) [#20434](https://github.com/vllm-project/vllm-ascend/pull/20434) [#26418](https://github.com/vllm-project/vllm-ascend/pull/26418)
+- **批次不变性（Batch Invariance）** [RFC #5487](https://github.com/vllm-project/vllm-ascend/issues/5487)
+  - 修正了 NPU 确定性级别设置，使支持批次不变性的算子按预期执行。 [#21527](https://github.com/vllm-project/vllm-ascend/pull/21527)
+  - 修复了 FIA 工作区大小计算错误导致图捕获失败的问题。 [#21176](https://github.com/vllm-project/vllm-ascend/pull/21176)
+  - 修复了 Qwen3.5-35B-A3B 因 GDN 后端未声明支持批次不变性而无法启动的问题。 [#19442](https://github.com/vllm-project/vllm-ascend/pull/19442)
+- **对数概率（logprobs）** 对齐了所选 token 的并列排名规则 [#20109](https://github.com/vllm-project/vllm-ascend/pull/20109)，修复了 Model Runner V2 未按 `logprob_token_ids` 返回指定 token 分数 [#20434](https://github.com/vllm-project/vllm-ascend/pull/20434)，以及大词表下填充候选 token 时可能越界访问内存 [#26418](https://github.com/vllm-project/vllm-ascend/pull/26418) 的问题。
 
 ### 已知问题
 
-- **DeepSeek-V4、DeepSeek-V4.1（含 DeepSeek-V4.1-Flash）和 DeepSeek-V4-Flash-Vision** 使用 Direct Reload 更新权重后，图回放可能仍读取旧权重。DeepSeek-V4.1 启用 Engram CPU 卸载时，在线更新可能未写入新的表数据，使用 `--load-format dummy` 启动也可能失败。若共享 UVA 初始化期间的集合通信失败，共享内存和 CANN 注册资源可能未完全释放。 [#27300](https://github.com/vllm-project/vllm-ascend/pull/27300) [#26527](https://github.com/vllm-project/vllm-ascend/pull/26527) [#23870](https://github.com/vllm-project/vllm-ascend/pull/23870) [#24420](https://github.com/vllm-project/vllm-ascend/pull/24420)
+- **DeepSeek-V4、DeepSeek-V4.1（含 DeepSeek-V4.1-Flash）和 DeepSeek-V4-Flash-Vision** 使用 Direct Reload 后，图回放可能仍读取旧权重。主线已修复重载 ND 格式的 BF16 权重时 `wo_a` 地址变化的问题。 [#23156](https://github.com/vllm-project/vllm-ascend/pull/23156)
+- **DeepSeek-V4.1（含 DeepSeek-V4.1-Flash）** 以下 Engram 问题在 v0.34.0 中仍然存在，主线已修复。
+  - 启用 CPU 卸载后，在线更新时可能忽略传入的新权重，仍从启动检查点读取 Engram 表。 [#22162](https://github.com/vllm-project/vllm-ascend/pull/22162)
+  - Model Runner V2 启用 CPU 卸载后，只要 `DP > 1` 或 `PCP > 1`，即使设置了 `dp_shared_memory=false`，推理进程仍会开启共享。主线会在启动时拒绝该配置。 [#24129](https://github.com/vllm-project/vllm-ascend/pull/24129)
+  - 启用 Engram 卸载并指定 `--load-format dummy` 时，模型可能启动失败。 [#23870](https://github.com/vllm-project/vllm-ascend/pull/23870)
+  - 初始化共享 UVA 时，如果集合通信失败，主机共享内存和 CANN 注册资源可能未完全释放。 [#24420](https://github.com/vllm-project/vllm-ascend/pull/24420)
 - **Kimi-K3 和 Kimi-K3.1** 从 Level 2 唤醒或通过 NPU IPC、HCCL 逐层更新权重后，部分运行时状态可能未正确恢复，导致推理结果异常。 [#22140](https://github.com/vllm-project/vllm-ascend/issues/22140)
 - **低精度权重更新** 在昇腾 950（A5）上，部分模型更新 ModelSlim `W8A8_MXFP8` 权重后，图回放可能仍读取旧的投影权重或量化缩放因子。`W4A8_MXFP4` 权重更新可能因 ND 与 NZ 布局不匹配而失败。 [RFC #28096](https://github.com/vllm-project/vllm-ascend/issues/28096)
 - **批次不变性** A3 和 A5 上 `batch_invariant_ops` 算子包与 PyTorch 2.13 的兼容性问题仍未修复，无法启用批次不变性。
