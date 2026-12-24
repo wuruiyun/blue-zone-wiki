@@ -1,6 +1,10 @@
-## v0.34.0 — Reinforcement Learning (RL)
+# Release Notes
 
-### New Features
+## v0.34.0
+
+This section covers reinforcement learning (RL) in vLLM Ascend v0.34.0.
+
+### Features
 
 - **Sparse HCCL** — The new `sparse_hccl` backend supports RL workloads where only a small fraction of weights change in each training iteration. To reduce communication overhead, the trainer sends only the indices and new values of the changed weights. Inference workers apply the updates in place. Both sides must start from the same checkpoint. Only unquantized weights in ND format are currently supported. [#18915](https://github.com/vllm-project/vllm-ascend/pull/18915)
 - **Direct Weight Reload** — Set `VLLM_RELOAD_MODE=direct` to reload weights in place without recreating temporary parameters for each layer. This reduces device memory usage and allows the model to reuse captured decode graphs. Direct reload cannot currently be used with Fused MC2 or MegaMoE. [RFC #22836](https://github.com/vllm-project/vllm-ascend/issues/22836) [#22493](https://github.com/vllm-project/vllm-ascend/pull/22493) [#26380](https://github.com/vllm-project/vllm-ascend/pull/26380)
