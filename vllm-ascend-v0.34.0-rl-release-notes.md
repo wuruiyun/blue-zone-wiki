@@ -2,9 +2,9 @@
 
 ### 新特性
 
-- **Sparse HCCL** 新增与模型架构无关的 `sparse_hccl` 后端，适用于强化学习中每轮仅更新少量权重的场景。训练端只传输变更位置的索引和新值，推理端据此原地更新对应权重，减少通信量。两端需从同一检查点启动，当前仅支持未量化的 ND 格式权重。 [#18915](https://github.com/vllm-project/vllm-ascend/pull/18915)
+- **Sparse HCCL** 强化学习权重更新场景新增 `sparse_hccl` 后端，适用于强化学习中每轮仅更新少量权重的场景。训练端只传输变更位置的索引和新值，推理端据此原地更新对应权重，减少通信量。两端需从同一检查点启动，当前仅支持未量化的 ND 格式权重。 [#18915](https://github.com/vllm-project/vllm-ascend/pull/18915)
 - **Direct Weight Reload** 设置 `VLLM_RELOAD_MODE=direct` 后，更新权重时采用原地重载，无需逐层重建临时参数，可节省显存并复用已捕获的解码图。暂不支持与 Fused MC2 或 MegaMoE 同时使用。 [RFC #22836](https://github.com/vllm-project/vllm-ascend/issues/22836) [#22493](https://github.com/vllm-project/vllm-ascend/pull/22493) [#26380](https://github.com/vllm-project/vllm-ascend/pull/26380)
-- **草稿模型权重更新** 支持通过 HCCL 单独更新 MTP、EAGLE3、DFlash 和 DSpark 草稿模型的权重。已支持 Kimi-K3、Kimi-K3.1、Step5、Qwen3.5-35B 和 Qwen3.8-Flash 模型的草稿模型权重更新。 [#20205](https://github.com/vllm-project/vllm-ascend/pull/20205)
+- **草稿模型权重更新** 支持通过 HCCL 单独更新 MTP、EAGLE3、DFlash 和 DSpark 草稿模型的权重。已支持 Kimi-K3、Kimi-K3.1、Step5、Qwen3.5-35B 和 Qwen3.8-Flash-Next 模型的草稿模型权重更新。 [#20205](https://github.com/vllm-project/vllm-ascend/pull/20205)
 - **Weight Checker** 提供跨模型通用的 `POST /weight_checker` 接口，可按 rank 计算参数校验和、重置权重，并在重新加载后与基准值比对，排查权重漏更新问题。 [#18500](https://github.com/vllm-project/vllm-ascend/pull/18500)
 - **Trace Replay** 支持在 Model Runner V2 中通过 `--enable-trace-replay` 开启解码轨迹回放。模型按 `trace_decode_token_ids` 指定的序列解码，并返回各 token 在原始模型分布下的对数概率。 [#15604](https://github.com/vllm-project/vllm-ascend/pull/15604)
 
@@ -26,12 +26,17 @@
 
 ### 已知问题
 
-- **DeepSeek-V4、DeepSeek-V4.1（含 DeepSeek-V4.1-Flash）和 DeepSeek-V4-Flash-Vision** 使用 Direct Reload 后，图回放可能仍读取旧权重。主线已修复重载 ND 格式的 BF16 权重时 `wo_a` 地址变化的问题。 [#23156](https://github.com/vllm-project/vllm-ascend/pull/23156)
+#### 特性相关问题
+
+- **Direct Reload 功能** v0.34.0 暂不支持 DeepSeek-V4、DeepSeek-V4.1（含 DeepSeek-V4.1-Flash）和 DeepSeek-V4-Flash-Vision 模型。主线已支持这些模型。 [#23156](https://github.com/vllm-project/vllm-ascend/pull/23156)
+- **Layerwise Reload 功能** v0.34.0 暂不支持 Kimi-K3 和 Kimi-K3.1。相关修复见反合 PR [#26526](https://github.com/vllm-project/vllm-ascend/pull/26526)。
+- **低精度权重更新** v0.34.0 暂不支持全量低精度权重更新，相关进展见 [RFC #28096](https://github.com/vllm-project/vllm-ascend/issues/28096)。建议上游用户参考 vLLM Ascend 的 RFC 方案，在 RL 框架内应用相应补丁。
+- **批次不变性** v0.34.0 中，`batch_invariant_ops` 算子包与 PyTorch 2.13 的兼容性问题尚未修复，暂不支持批次不变性。反合 PR [#28225](https://github.com/vllm-project/vllm-ascend/pull/28225) 合入后即可支持。
+
+#### 模型特殊问题
+
 - **DeepSeek-V4.1（含 DeepSeek-V4.1-Flash）** 以下 Engram 问题在 v0.34.0 中仍然存在，主线已修复。
   - 启用 CPU 卸载后，在线更新时可能忽略传入的新权重，仍从启动检查点读取 Engram 表。 [#22162](https://github.com/vllm-project/vllm-ascend/pull/22162)
   - Model Runner V2 启用 CPU 卸载后，只要 `DP > 1` 或 `PCP > 1`，即使设置了 `dp_shared_memory=false`，推理进程仍会开启共享。主线会在启动时拒绝该配置。 [#24129](https://github.com/vllm-project/vllm-ascend/pull/24129)
   - 启用 Engram 卸载并指定 `--load-format dummy` 时，模型可能启动失败。 [#23870](https://github.com/vllm-project/vllm-ascend/pull/23870)
   - 初始化共享 UVA 时，如果集合通信失败，主机共享内存和 CANN 注册资源可能未完全释放。 [#24420](https://github.com/vllm-project/vllm-ascend/pull/24420)
-- **Kimi-K3 和 Kimi-K3.1** 从 Level 2 唤醒或通过 NPU IPC、HCCL 逐层更新权重后，部分运行时状态可能未正确恢复，导致推理结果异常。 [#22140](https://github.com/vllm-project/vllm-ascend/issues/22140)
-- **低精度权重更新** 在昇腾 950（A5）上，部分模型更新 ModelSlim `W8A8_MXFP8` 权重后，图回放可能仍读取旧的投影权重或量化缩放因子。`W4A8_MXFP4` 权重更新可能因 ND 与 NZ 布局不匹配而失败。 [RFC #28096](https://github.com/vllm-project/vllm-ascend/issues/28096)
-- **批次不变性** A3 和 A5 上 `batch_invariant_ops` 算子包与 PyTorch 2.13 的兼容性问题仍未修复，无法启用批次不变性。
