@@ -2,9 +2,9 @@
 
 ### 新特性
 
-- **Sparse HCCL** 新增与模型架构无关的 `sparse_hccl` 后端。训练端和推理端从同一检查点启动后，只需传输变更位置的索引和新值，即可在推理端原地更新未量化的 ND 格式权重。 [#18915](https://github.com/vllm-project/vllm-ascend/pull/18915)
-- **Direct Weight Reload** 设置 `VLLM_RELOAD_MODE=direct` 后，更新权重时采用原地重载，无需逐层重建临时参数，可节省显存并复用已捕获的解码图。暂不支持与 Fused MC2 或 MegaMoE 同时使用。 [RFC #22836](https://github.com/vllm-project/vllm-ascend/issues/22836) [#22493](https://github.com/vllm-project/vllm-ascend/pull/22493)
-- **草稿模型权重更新** 支持通过 HCCL 单独更新 MTP、EAGLE3、DFlash 和 DSpark 草稿模型的权重。GLM-5.3-Flash 暂不支持此功能。 [#20205](https://github.com/vllm-project/vllm-ascend/pull/20205)
+- **Sparse HCCL** 新增与模型架构无关的 `sparse_hccl` 后端，适用于强化学习中每轮仅更新少量权重的场景。训练端只传输变更位置的索引和新值，推理端据此原地更新对应权重，减少通信量。两端需从同一检查点启动，当前仅支持未量化的 ND 格式权重。 [#18915](https://github.com/vllm-project/vllm-ascend/pull/18915)
+- **Direct Weight Reload** 设置 `VLLM_RELOAD_MODE=direct` 后，更新权重时采用原地重载，无需逐层重建临时参数，可节省显存并复用已捕获的解码图。暂不支持与 Fused MC2 或 MegaMoE 同时使用。 [RFC #22836](https://github.com/vllm-project/vllm-ascend/issues/22836) [#22493](https://github.com/vllm-project/vllm-ascend/pull/22493) [#26380](https://github.com/vllm-project/vllm-ascend/pull/26380)
+- **草稿模型权重更新** 支持通过 HCCL 单独更新 MTP、EAGLE3、DFlash 和 DSpark 草稿模型的权重。已支持 Kimi-K3、Kimi-K3.1、Step5、Qwen3.5-35B 和 Qwen3.8-Flash 模型的草稿模型权重更新。 [#20205](https://github.com/vllm-project/vllm-ascend/pull/20205)
 - **Weight Checker** 提供跨模型通用的 `POST /weight_checker` 接口，可按 rank 计算参数校验和、重置权重，并在重新加载后与基准值比对，排查权重漏更新问题。 [#18500](https://github.com/vllm-project/vllm-ascend/pull/18500)
 - **Trace Replay** 支持在 Model Runner V2 中通过 `--enable-trace-replay` 开启解码轨迹回放。模型按 `trace_decode_token_ids` 指定的序列解码，并返回各 token 在原始模型分布下的对数概率。 [#15604](https://github.com/vllm-project/vllm-ascend/pull/15604)
 
@@ -17,7 +17,7 @@
   - **图回放** 修复了重载后仍使用旧的 FP32 权重 [#15666](https://github.com/vllm-project/vllm-ascend/pull/15666)、MLA/SFA 派生权重 [#16717](https://github.com/vllm-project/vllm-ascend/pull/16717)、KDA 卷积和 KPool 投影缓存 [#19828](https://github.com/vllm-project/vllm-ascend/pull/19828)，以及门控残差层参数 [#26380](https://github.com/vllm-project/vllm-ascend/pull/26380) 的问题。
   - **多模态推理** 修复了权重更新后仍使用旧图像标记参数的问题。 [#19328](https://github.com/vllm-project/vllm-ascend/pull/19328)
 - **睡眠模式（Sleep Level 2）** 修复了唤醒后部分 RoPE 缓存和 SFA 索引张量未恢复 [#16725](https://github.com/vllm-project/vllm-ascend/pull/16725)，以及 Engram 的 UVA 地址表丢失 [#18491](https://github.com/vllm-project/vllm-ascend/pull/18491) 的问题。 [RFC #16558](https://github.com/vllm-project/vllm-ascend/issues/16558)
-- **采样掩码（Sampling Mask）** 修复了投机解码回放时的掩码错位问题。单轮输出多个 token 时，每个 token 现在使用对应 logits 行的采样掩码。 [#19866](https://github.com/vllm-project/vllm-ascend/pull/19866)
+- **采样掩码（Sampling Mask）** 修复了投机解码单轮输出多个 token 时，回放的采样掩码与 token 错位的问题。 [#19866](https://github.com/vllm-project/vllm-ascend/pull/19866)
 - **批次不变性（Batch Invariance）** [RFC #5487](https://github.com/vllm-project/vllm-ascend/issues/5487)
   - 修正了 NPU 确定性级别设置，使支持批次不变性的算子按预期执行。 [#21527](https://github.com/vllm-project/vllm-ascend/pull/21527)
   - 修复了 FIA 工作区大小计算错误导致图捕获失败的问题。 [#21176](https://github.com/vllm-project/vllm-ascend/pull/21176)
